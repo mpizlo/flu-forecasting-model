@@ -143,7 +143,6 @@ def _predict_sir_online(
     future_is_ferie: np.ndarray,
     future_is_xmas: np.ndarray,
 ) -> dict:
-
     """
     Funkcja uruchamiająca prognozę naszego dyskretnego modelu SIR, którego parametry uprzednio dopasowaliśmy
     na danych historycznych.
@@ -328,7 +327,7 @@ def flu_predict(year: int, region: str, infected: str, vaccinated: str, weather:
 
     return [float(x) for x in final_pred]
 
-
+"""
 prediction = flu_predict(2027, 
                        'DOLNOŚLĄSKIE', 
                        r'data_package_flu\Data\2025-DOLNOŚLĄSKIE-infected-data.csv', 
@@ -336,3 +335,4 @@ prediction = flu_predict(2027,
                        r'data_package_flu\Data\2025-DOLNOŚLĄSKIE-weather-data.csv') 
 
 print(prediction)
+"""
