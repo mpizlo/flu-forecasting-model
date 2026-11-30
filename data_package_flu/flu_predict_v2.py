@@ -99,12 +99,12 @@ FERIE_WEEKS = {
     },
     
     2027: {
-        "PODKARPACKIE": [3, 4], "LUBELSKIE": [3, 4], "ŁÓDZKIE": [3, 4],
-        "POMORSKIE": [3, 4], "ŚLĄSKIE": [3, 4],
-        "PODLASKIE": [4, 5], "WARMIŃSKO-MAZURSKIE": [4, 5],
-        "KUJAWSKO-POMORSKIE": [5, 6], "LUBUSKIE": [5, 6], "MAŁOPOLSKIE": [5, 6],
-        "ŚWIĘTOKRZYSKIE": [5, 6], "WIELKOPOLSKIE": [5, 6],
-        "DOLNOŚLĄSKIE": [7, 8], "MAZOWIECKIE": [7, 8], "OPOLSKIE": [7, 8],
+        "PODKARPACKIE": [3, 4], "LUBELSKIE": [5, 6], "ŁÓDZKIE": [3, 4],
+        "POMORSKIE": [5, 6], "ŚLĄSKIE": [3, 4],
+        "PODLASKIE": [3, 4], "WARMIŃSKO-MAZURSKIE": [7, 8],
+        "KUJAWSKO-POMORSKIE": [7, 8], "LUBUSKIE": [7, 8], "MAŁOPOLSKIE": [7, 8],
+        "ŚWIĘTOKRZYSKIE": [5, 6], "WIELKOPOLSKIE": [7, 8],
+        "DOLNOŚLĄSKIE": [3, 4], "MAZOWIECKIE": [5, 6], "OPOLSKIE": [3, 4],
         "ZACHODNIOPOMORSKIE": [7, 8],
     },
 }
