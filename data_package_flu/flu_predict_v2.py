@@ -1,24 +1,3 @@
-# 1. INFORMACJE O ZESPOLE I WSPÓŁPRACOWNIKACH
-
-'''
-Zespół: Marcin Pizło, Filip Stec.
-Model: jest wyłącznie dziełem Zespołu.
-Implementacja: Wykorzystano Gemini    ,transformacji danych oraz estymacji SIR oraz 
-implementacji funkcji _predict_sir_online, oraz do poprawek pojawiających się błędów w kodzie.
-
-Podsumowanie podejścia modelowego:
-Model SIR (Susceptible-Infected-Recovered) w wersji dyskretnej:
-    - Osoby z populacji S (susceptible) doznają zakażenia z prawd. 1 - exp(-lambda_d) i oczekiwaną 
-    dzienną liczbą zachorowań m_d. Gdzie parametrlambda_d = (beta_d / SIR_N) * I_eff_d.
-    - Tygodniowe zakażenia y_w są przybliżone rozkładem Poissona(mu_w) z mu_w = sum_{d in w} m_d 
-    - Osoby chorujące pozostają zakaźne przez ilość dni losowaną z rozkładu Gamma 
-    (parametry SIR_GAMMA_A i SIR_GAMMA_SCALE), po tym czasie przechodzą z I (infected) do R (recovered).
-
-Prognoza z modelu SIR jest następnie łączona z prognozą z modelu regresji liniowej (BayesianRidge).
-Jest to model regresji liniowej z regularyzacją L2, względem nazstępujących cech:
-["log_sir", "sir_pred", "sir_intercept", "log_inf_sum_4w", "ferie_part", "abs_hum_mean", "temp_max_drop_24h"]
-'''
-
 import numpy as np
 import pandas as pd
 from scipy import optimize, stats
@@ -27,38 +6,57 @@ from scipy import optimize, stats
 # PARAMETRY WYUCZONE OFFLINE
 # ==============================================================================
 
-# Parametry silnika SIR (estymowane lokalnie na danych z lat 24,25,26)
+# 1. Parametry silnika SIR (estymowane lokalnie na danych z sezonów 2025 i 2026)
 SIR_S0_EFF = 8000.0
 SIR_N = 100_000.0
 SIR_L2_INTERCEPT = 1000.0
 SIR_GAMMA_A = 5.0
 SIR_GAMMA_SCALE = 1.1
 
-# PODMIEŃ poniższe 3 liczby wynikiem `fit_sir_offline` na pełnym `infected_full.csv`
-# (poniżej wpisano przybliżenie z sir_preds.csv, żeby kod działał od ręki):
 THETA_HIST = {
-    "Intercept": 1.062480,
-    "is_ferie": -0.150000,
-    "is_xmas": -0.350000,
+    "Intercept": 1.0627011344864503,
+    "is_ferie": -0.11755386114116328,
+    "is_xmas": -0.307409543669397,
 }
 
-# 2. Wagi BayesianRidge + StandardScaler (uczone na latach 2025+2026)
+# 2. Wagi BayesianRidge + StandardScaler (wyuczone na 160 wierszach: 2025 + 2026)
 # Kolejność cech:
-# ["log_sir", "sir_pred", "sir_intercept", "log_inf_sum_4w", "ferie_part", "abs_hum_mean", "temp_max_drop_24h"]
+# ["log_sir", "sir_pred", "sir_intercept", "log_inf_sum_4w", "vax_0_4_per_100k",
+#  "vax_20_39_per_100k", "abs_hum_mean", "temp_max_drop_24h", "w_3"]
 BLEND_W_SIR = 0.30
 ML_INTERCEPT = 5.503102
 ML_COEF = np.array(
-    [0.125309, 0.274588, -0.126669, -0.135256, -0.000976, -0.043272, 0.008132],
+    [0.073357, 0.300264, -0.124578, -0.177606, 0.031611, 0.063397, -0.084446, 0.032787, -0.181836],
     dtype=float,
 )
 SCALER_MEAN = np.array(
-    [5.468706, 259.417027, 1.062480, 5.676788, 0.412500, 5.293047, -4.926432],
+    [5.468706, 259.417027, 1.062480, 5.676788, 158.839706, 437.003727, 5.293047, -4.926432, 0.200000],
     dtype=float,
 )
 SCALER_SCALE = np.array(
-    [0.473865, 98.595670, 0.026891, 0.741338, 0.719266, 0.298981, 1.314253],
+    [0.473865, 98.595670, 0.026891, 0.741338, 81.090144, 172.291635, 0.298981, 1.314253, 0.400000],
     dtype=float,
 )
+
+# 3. Populacja województw (GUS) do przeliczenia szczepień na 100 tys. mieszkańców
+POP_BY_REGION = {
+    "DOLNOŚLĄSKIE": 2851302,
+    "KUJAWSKO-POMORSKIE": 1986354,
+    "LUBELSKIE": 2003475,
+    "LUBUSKIE": 974993,
+    "ŁÓDZKIE": 2354135,
+    "MAŁOPOLSKIE": 3429685,
+    "MAZOWIECKIE": 5510618,
+    "OPOLSKIE": 933349,
+    "PODKARPACKIE": 2067139,
+    "PODLASKIE": 1132641,
+    "POMORSKIE": 2359956,
+    "ŚLĄSKIE": 4305126,
+    "ŚWIĘTOKRZYSKIE": 1163001,
+    "WARMIŃSKO-MAZURSKIE": 1353374,
+    "WIELKOPOLSKIE": 3484177,
+    "ZACHODNIOPOMORSKIE": 1626876,
+}
 
 # Kalendarz ferii zimowych używany w modelach
 FERIE_WEEKS = {
@@ -77,7 +75,7 @@ FERIE_WEEKS = {
         "ZACHODNIOPOMORSKIE": [6, 7], "MAŁOPOLSKIE": [6, 7], "OPOLSKIE": [6, 7],
         "PODKARPACKIE": [], "LUBELSKIE": [], "WIELKOPOLSKIE": [], "LUBUSKIE": [], "ŚLĄSKIE": [],
     },
-    # UZUPEŁNIJCIE dokładne tygodnie ISO ferii na rok 2027 wg kalendarza MEN:
+    
     2027: {
         "PODKARPACKIE": [3, 4], "LUBELSKIE": [3, 4], "ŁÓDZKIE": [3, 4],
         "POMORSKIE": [3, 4], "ŚLĄSKIE": [3, 4],
@@ -145,13 +143,9 @@ def _predict_sir_online(
 ) -> dict:
 
     """
-    Funkcja uruchamiająca prognozę naszego dyskretnego modelu SIR, którego parametry uprzednio dopasowaliśmy
-    na danych historycznych.
+Funkcja uruchamiająca prognozę naszego dyskretnego modelu SIR, którego parametry uprzednio dopasowaliśmy na danych historycznych.
 
-    Model działa w czasie dziennym, co powoduje liczne komplikacje w implementacji. Okazało się finalnie
-        niepotrzebne, ale jest pozostałością po próbach uwzględnienia dzienych danych o pogodzie
-        w parametryzacji modelu. Takie wersje sprawiały jednak duży problem w estymacji parametrów.
-
+Model działa w czasie dziennym, co jest pozostałością po próbach uwzględnienia dziennych danych o pogodzie w parametryzacji modelu (ostatecznie pogoda i szczepienia trafiają do korekty BayesianRidge).
     """
     
 
@@ -233,7 +227,7 @@ def _predict_sir_online(
 def _extract_weather_features(df_wea: pd.DataFrame | None) -> tuple[float, float]:
     """Zwraca (abs_hum_mean, temp_max_drop_24h) zgodne 1:1 z train_features.csv."""
     if df_wea is None or len(df_wea) == 0:
-        return float(SCALER_MEAN[5]), float(SCALER_MEAN[6])
+        return float(SCALER_MEAN[6]), float(SCALER_MEAN[7])
 
     try:
         temp = pd.to_numeric(df_wea["temperature_2m (°C)"], errors="coerce").to_numpy(dtype=float)
@@ -245,26 +239,46 @@ def _extract_weather_features(df_wea: pd.DataFrame | None) -> tuple[float, float
             ah = (6.112 * np.exp((17.67 * t_v) / (t_v + 243.5)) * rh_v * 2.1674) / (273.15 + t_v)
             abs_hum_mean = float(np.mean(ah))
         else:
-            abs_hum_mean = float(SCALER_MEAN[5])
+            abs_hum_mean = float(SCALER_MEAN[6])
 
         dates = pd.to_datetime(df_wea["time"], errors="coerce").dt.date
         daily_t = pd.Series(temp).groupby(dates).mean().dropna()
         if len(daily_t) >= 2:
             temp_max_drop_24h = float(daily_t.diff().min())
         else:
-            temp_max_drop_24h = float(SCALER_MEAN[6])
+            temp_max_drop_24h = float(SCALER_MEAN[7])
         return abs_hum_mean, temp_max_drop_24h
     except Exception:
-        return float(SCALER_MEAN[5]), float(SCALER_MEAN[6])
+        return float(SCALER_MEAN[6]), float(SCALER_MEAN[7])
+
+def _extract_vax_features(df_vac: pd.DataFrame | None, reg_key: str) -> tuple[float, float]:
+    """Zwraca (vax_0_4_per_100k, vax_20_39_per_100k) na 100 tys. mieszkańców regionu."""
+    pop = POP_BY_REGION.get(reg_key)
+    if df_vac is None or len(df_vac) == 0 or not pop:
+        return float(SCALER_MEAN[4]), float(SCALER_MEAN[5])
+
+    try:
+        age_col = df_vac["Kategoria wiekowa"].astype(str).str.strip()
+        cnt = pd.to_numeric(df_vac["Liczba zaszczepionych"], errors="coerce").fillna(0.0)
+        vax_0_4 = float(cnt[age_col == "0-4"].sum()) / pop * 100_000.0
+        vax_20_39 = float(cnt[age_col.isin(["20-24", "25-29", "30-34", "35-39", "20-39"])].sum()) / pop * 100_000.0
+        return vax_0_4, vax_20_39
+    except Exception:
+        return float(SCALER_MEAN[4]), float(SCALER_MEAN[5])
 
 
 # ==============================================================================
 # Właściwa funkcja prognozująca 
 # ==============================================================================
 def flu_predict(year: int, region: str, infected: str, vaccinated: str, weather: str) -> list[float]:
-    #  Wczytujemy odpowiednie dane
-    df_inf = pd.read_csv(infected) 
-    df_wea = pd.read_csv(weather)
+    
+    # 1. Bezpieczne wczytanie danych (obsługa None)
+    df_inf = pd.read_csv(infected) if infected is not None else None
+    df_vac = pd.read_csv(vaccinated) if vaccinated is not None else None
+    df_wea = pd.read_csv(weather) if weather is not None else None
+
+    if df_inf is None or len(df_inf) == 0:
+        return [180.0, 220.0, 250.0, 230.0, 190.0]
 
     df_inf = df_inf.sort_values(["Rok", "Numer tygodnia"])
     y_dec = pd.to_numeric(df_inf["Liczba przypadków na 100k"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
@@ -272,8 +286,7 @@ def flu_predict(year: int, region: str, infected: str, vaccinated: str, weather:
 
     # Wczytujemy również kalendarz ferii i świąt
     reg_key = str(region).strip().upper()
-    ferie_list = FERIE_WEEKS.get(int(year), {}).get(reg_key, [])
-    ferie_set = set(ferie_list)
+    ferie_set = set(FERIE_WEEKS.get(int(year), {}).get(reg_key, []))
 
     dec_is_ferie = np.zeros(len(y_dec), dtype=float)
     dec_is_xmas = (weeks_dec == 52).astype(float)
@@ -281,7 +294,7 @@ def flu_predict(year: int, region: str, infected: str, vaccinated: str, weather:
     fut_is_ferie = np.array([1.0 if w in ferie_set else 0.0 for w in fut_weeks], dtype=float)
     fut_is_xmas = np.zeros(7, dtype=float)
 
-    # Uruchomienie prognozy z uzyciem modelu SIR
+    # Prognoza z użyciem modelu SIR
     sir_out = _predict_sir_online(
         dec_weekly_infections=y_dec,
         dec_is_ferie=dec_is_ferie,
@@ -295,26 +308,22 @@ def flu_predict(year: int, region: str, infected: str, vaccinated: str, weather:
 
     # Przygotowanie cech do modelu BaysianRidge
     log_inf_sum_4w = float(np.log1p(np.maximum(np.sum(y_dec), 0.0)))
-    abs_hum_mean, temp_max_drop_24h = _extract_weather_features(df_wea)
 
-    target_weeks = [3, 4, 5, 6, 7]
-    ferie_part_5w = []
-    for w in target_weeks:
-        if len(ferie_list) >= 1 and w == ferie_list[0]:
-            ferie_part_5w.append(1.0)
-        elif len(ferie_list) >= 2 and w == ferie_list[1]:
-            ferie_part_5w.append(2.0)
-        else:
-            ferie_part_5w.append(0.0)
+    vax_0_4_per_100k, vax_20_39_per_100k = _extract_vax_features(df_vac, reg_key)
+    
+    abs_hum_mean, temp_max_drop_24h = _extract_weather_features(df_wea)
+    w_3_5w = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
 
     X_raw = np.column_stack([
         log_sir_5w,
         sir_5w,
         np.full(5, sir_intercept, dtype=float),
         np.full(5, log_inf_sum_4w, dtype=float),
-        np.asarray(ferie_part_5w, dtype=float),
+        np.full(5, vax_0_4_per_100k, dtype=float),
+        np.full(5, vax_20_39_per_100k, dtype=float),
         np.full(5, abs_hum_mean, dtype=float),
         np.full(5, temp_max_drop_24h, dtype=float),
+        w_3_5w,
     ])
 
     # prognoza z modelu BaysianRidge
@@ -328,11 +337,12 @@ def flu_predict(year: int, region: str, infected: str, vaccinated: str, weather:
 
     return [float(x) for x in final_pred]
 
-
-prediction = flu_predict(2027, 
-                       'DOLNOŚLĄSKIE', 
-                       r'data_package_flu\Data\2025-DOLNOŚLĄSKIE-infected-data.csv', 
-                       r'data_package_flu\Data\2025-DOLNOŚLĄSKIE-vaccinated-forecast.csv', 
-                       r'data_package_flu\Data\2025-DOLNOŚLĄSKIE-weather-data.csv') 
-
-print(prediction)
+if __name__ == "__main__":
+    prediction = flu_predict(
+        2025,
+        "DOLNOŚLĄSKIE",
+        r"data_package_flu\Data\2025-DOLNOŚLĄSKIE-infected-data.csv",
+        r"data_package_flu\Data\2025-DOLNOŚLĄSKIE-vaccinated-data.csv",
+        r"data_package_flu\Data\2025-DOLNOŚLĄSKIE-weather-data.csv",
+    )
+    print(prediction)

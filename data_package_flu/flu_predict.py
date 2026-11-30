@@ -23,12 +23,10 @@ SIR_L2_INTERCEPT = 1000.0
 SIR_GAMMA_A = 5.0
 SIR_GAMMA_SCALE = 1.1
 
-# PODMIEŃ poniższe 3 liczby wynikiem `fit_sir_offline` na pełnym `infected_full.csv`
-# (poniżej wpisano przybliżenie z sir_preds.csv, żeby kod działał od ręki):
 THETA_HIST = {
-    "Intercept": 1.062480,
-    "is_ferie": -0.150000,
-    "is_xmas": -0.350000,
+    "Intercept": 1.0627011344864503,
+    "is_ferie": -0.11755386114116328,
+    "is_xmas": -0.307409543669397,
 }
 
 # 2. Wagi BayesianRidge + StandardScaler (wyuczone na 160 wierszach 2025+2026)
