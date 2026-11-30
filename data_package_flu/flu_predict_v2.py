@@ -1,3 +1,25 @@
+# 1. INFORMACJE O ZESPOLE I WSPÓŁPRACOWNIKACH
+
+'''
+Zespół: Marcin Pizło, Filip Stec.
+Model: jest wyłącznie dziełem Zespołu.
+Implementacja: Wykorzystano Gemini do transformacji danych, estymacji SIR,
+implementacji funkcji _predict_sir_online oraz do poprawek pojawiających się błędów w kodzie.
+
+Podsumowanie podejścia modelowego:
+Model SIR (Susceptible-Infected-Recovered) w wersji dyskretnej:
+- Osoby z populacji S (susceptible) doznają zakażenia z prawd. 1 - exp(-lambda_d) i oczekiwaną
+  dzienną liczbą zachorowań m_d, gdzie parametr lambda_d = (beta_d / SIR_N) * I_eff_d.
+- Tygodniowe zakażenia y_w są przybliżone rozkładem Poissona(mu_w) z mu_w = sum_{d in w} m_d.
+- Osoby chorujące pozostają zakaźne przez liczbę dni losowaną z rozkładu Gamma
+  (parametry SIR_GAMMA_A i SIR_GAMMA_SCALE), po tym czasie przechodzą z I (infected) do R (recovered).
+
+Prognoza z modelu SIR jest następnie łączona z prognozą z modelu regresji liniowej (BayesianRidge).
+Jest to model regresji liniowej z regularyzacją L2, względem następujących 9 cech:
+["log_sir", "sir_pred", "sir_intercept", "log_inf_sum_4w", "vax_0_4_per_100k",
+ "vax_20_39_per_100k", "abs_hum_mean", "temp_max_drop_24h", "w_3"]
+'''
+
 import numpy as np
 import pandas as pd
 from scipy import optimize, stats
@@ -141,6 +163,7 @@ def _predict_sir_online(
     future_is_ferie: np.ndarray,
     future_is_xmas: np.ndarray,
 ) -> dict:
+
     """
 Funkcja uruchamiająca prognozę naszego dyskretnego modelu SIR, którego parametry uprzednio dopasowaliśmy na danych historycznych.
 
