@@ -141,7 +141,6 @@ def _predict_sir_online(
     future_is_ferie: np.ndarray,
     future_is_xmas: np.ndarray,
 ) -> dict:
-
     """
 Funkcja uruchamiająca prognozę naszego dyskretnego modelu SIR, którego parametry uprzednio dopasowaliśmy na danych historycznych.
 
