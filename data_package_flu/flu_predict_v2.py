@@ -3,8 +3,8 @@
 '''
 Zespół: Marcin Pizło, Filip Stec.
 Model: jest wyłącznie dziełem Zespołu.
-Implementacja: [OPIS EWENTUALNEGO UŻYCIA AI].
-
+Implementacja: Wykorzystano Gemini    ,transformacji danych oraz estymacji SIR oraz 
+implementacji funkcji _predict_sir_online, oraz do poprawek pojawiających się błędów w kodzie.
 
 Podsumowanie podejścia modelowego:
 Model SIR (Susceptible-Infected-Recovered) w wersji dyskretnej:
@@ -15,7 +15,8 @@ Model SIR (Susceptible-Infected-Recovered) w wersji dyskretnej:
     (parametry SIR_GAMMA_A i SIR_GAMMA_SCALE), po tym czasie przechodzą z I (infected) do R (recovered).
 
 Prognoza z modelu SIR jest następnie łączona z prognozą z modelu regresji liniowej (BayesianRidge).
-
+Jest to model regresji liniowej z regularyzacją L2, względem nazstępujących cech:
+["log_sir", "sir_pred", "sir_intercept", "log_inf_sum_4w", "ferie_part", "abs_hum_mean", "temp_max_drop_24h"]
 '''
 
 import numpy as np
