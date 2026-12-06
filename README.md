@@ -2,7 +2,7 @@
 
 A hybrid epidemiological forecasting framework developed for the **Polish Influenza Forecasting Competition (*Złota Maseczka*)**. The task is to predict weekly influenza incidence (cases per 100,000 inhabitants) across all 16 Polish voivodeships during peak winter weeks (ISO weeks 3–7), given limited prior-year data (last 4 ISO weeks of cases, August–November vaccination counts, and December hourly weather) under a strict 30-second runtime budget.
 
-*Co-developed with Filip Stec.*
+*Developed by Marcin Pizło & Filip Stec.*
 
 ## Methodology
 
