@@ -1,0 +1,292 @@
+"""Final hybrid inference module: Discrete Non-Markovian SIR + BayesianRidge blend.
+
+Combines a mechanistic discrete-time SIR point process (Gamma infectious period,
+1D online intercept adaptation) with an L2-regularised BayesianRidge model on 9
+epidemiological, vaccination, meteorological, and calendar features (30/70 log-space blend).
+
+Authors: Marcin Pizło, Filip Stec.
+"""
+
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from scipy import optimize, stats
+
+from src.features import FERIE_WEEKS, POPULATION
+
+# Offline-calibrated SIR parameters (2025–2026 seasons)
+SIR_S0_EFF = 8000.0
+SIR_N = 100_000.0
+SIR_L2_INTERCEPT = 1000.0
+SIR_GAMMA_A = 5.0
+SIR_GAMMA_SCALE = 1.1
+
+THETA_HIST = {
+    "Intercept": 1.0627011344864503,
+    "is_ferie": -0.11755386114116328,
+    "is_xmas": -0.307409543669397,
+}
+
+# BayesianRidge + StandardScaler weights (fitted on 160 region-week observations)
+# Feature order:
+# ["log_sir", "sir_pred", "sir_intercept", "log_inf_sum_4w", "vax_0_4_per_100k",
+#  "vax_20_39_per_100k", "abs_hum_mean", "temp_max_drop_24h", "w_3"]
+BLEND_W_SIR = 0.30
+ML_INTERCEPT = 5.503102
+ML_COEF = np.array(
+    [0.073357, 0.300264, -0.124578, -0.177606, 0.031611, 0.063397, -0.084446, 0.032787, -0.181836],
+    dtype=float,
+)
+SCALER_MEAN = np.array(
+    [5.468706, 259.417027, 1.062480, 5.676788, 158.839706, 437.003727, 5.293047, -4.926432, 0.200000],
+    dtype=float,
+)
+SCALER_SCALE = np.array(
+    [0.473865, 98.595670, 0.026891, 0.741338, 81.090144, 172.291635, 0.298981, 1.314253, 0.400000],
+    dtype=float,
+)
+
+
+def _build_survival_kernel(max_lag_days: int) -> np.ndarray:
+    recovery_dist = stats.gamma(a=SIR_GAMMA_A, scale=SIR_GAMMA_SCALE)
+    lags = np.arange(1, max_lag_days + 1, dtype=float) - 0.5
+    return np.clip(np.asarray(recovery_dist.sf(lags), dtype=float), 0.0, 1.0)
+
+
+def _make_design_matrix(is_ferie_weekly: np.ndarray, is_xmas_weekly: np.ndarray) -> np.ndarray:
+    f_daily = np.repeat(np.asarray(is_ferie_weekly, dtype=float), 7)
+    x_daily = np.repeat(np.asarray(is_xmas_weekly, dtype=float), 7)
+    return np.column_stack([np.ones_like(f_daily), f_daily, x_daily])
+
+
+def _reconstruct_daily_states(
+    weekly_infections: np.ndarray,
+    S0: float,
+    I0: float,
+    survival_kernel: np.ndarray,
+    daily_weights: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    n_weeks = len(weekly_infections)
+    n_days = n_weeks * 7
+
+    if daily_weights is None:
+        Z_daily = np.repeat(weekly_infections / 7.0, 7)
+    else:
+        w_mat = daily_weights.reshape(n_weeks, 7)
+        w_sum = np.sum(w_mat, axis=1, keepdims=True)
+        w_norm = np.where(w_sum > 0.0, w_mat / w_sum, 1.0 / 7.0)
+        Z_daily = (weekly_infections[:, None] * w_norm).ravel()
+
+    cum_inf_before = np.concatenate([[0.0], np.cumsum(Z_daily[:-1])])
+    S_daily = np.maximum(S0 - cum_inf_before, 0.0)
+
+    I_eff_daily = np.zeros(n_days, dtype=float)
+    max_lag = len(survival_kernel)
+    for d in range(n_days):
+        init_c = I0 * survival_kernel[d] if d < max_lag else 0.0
+        max_tau = min(d, max_lag)
+        past_c = np.dot(Z_daily[d - max_tau : d][::-1], survival_kernel[:max_tau]) if max_tau > 0 else 0.0
+        I_eff_daily[d] = init_c + past_c
+
+    return Z_daily, S_daily, I_eff_daily
+
+
+def _predict_sir_online(
+    dec_weekly_infections: np.ndarray,
+    dec_is_ferie: np.ndarray,
+    dec_is_xmas: np.ndarray,
+    future_is_ferie: np.ndarray,
+    future_is_xmas: np.ndarray,
+) -> dict:
+    """Run fast deterministic SIR forecast with 1D online intercept adaptation."""
+    y_dec = np.asarray(dec_weekly_infections, dtype=float)
+    mean_inf_days = SIR_GAMMA_A * SIR_GAMMA_SCALE
+    I0 = max(float(y_dec[0]) * (mean_inf_days / 7.0), 0.5)
+
+    X_dec = _make_design_matrix(dec_is_ferie, dec_is_xmas)
+    X_fut = _make_design_matrix(future_is_ferie, future_is_xmas)
+    survival_kernel = _build_survival_kernel((len(y_dec) + len(future_is_ferie)) * 7 + 60)
+
+    Z_daily, S_daily, I_eff_daily = _reconstruct_daily_states(
+        y_dec, S0=SIR_S0_EFF, I0=I0, survival_kernel=survival_kernel, daily_weights=None
+    )
+
+    intercept_hist = THETA_HIST["Intercept"]
+    fixed_effects = np.array([0.0, THETA_HIST["is_ferie"], THETA_HIST["is_xmas"]], dtype=float)
+    intercept_curr = intercept_hist
+    n_weeks_dec = len(y_dec)
+
+    def obj_1d(intercept_val: float) -> float:
+        th_vec = fixed_effects.copy()
+        th_vec[0] = intercept_val
+        beta_d = np.exp(np.clip(X_dec @ th_vec, -20.0, 10.0))
+        m_d = S_daily * (1.0 - np.exp(-(beta_d / SIR_N) * I_eff_daily))
+        mu_w = np.maximum(m_d.reshape(n_weeks_dec, 7).sum(axis=1), 1e-12)
+        nll = -np.sum(y_dec * np.log(mu_w) - mu_w)
+        reg = 0.5 * SIR_L2_INTERCEPT * ((intercept_val - intercept_hist) ** 2)
+        return float(nll + reg)
+
+    for _ in range(4):
+        res = optimize.minimize_scalar(
+            obj_1d, bounds=(intercept_hist - 1.5, intercept_hist + 1.5), method="bounded"
+        )
+        intercept_curr = float(res.x)
+        th_curr = fixed_effects.copy()
+        th_curr[0] = intercept_curr
+        beta_d = np.exp(np.clip(X_dec @ th_curr, -20.0, 10.0))
+        m_d = S_daily * (1.0 - np.exp(-(beta_d / SIR_N) * I_eff_daily))
+        weights = np.where(m_d > 1e-12, m_d, 1.0)
+        Z_daily, S_daily, I_eff_daily = _reconstruct_daily_states(
+            y_dec, S0=SIR_S0_EFF, I0=I0, survival_kernel=survival_kernel, daily_weights=weights
+        )
+
+    th_final = fixed_effects.copy()
+    th_final[0] = intercept_curr
+    beta_fut = np.exp(np.clip(X_fut @ th_final, -20.0, 10.0))
+
+    n_hist_days = len(Z_daily)
+    n_fut_days = X_fut.shape[0]
+    max_lag = len(survival_kernel)
+    Z_all = np.concatenate([Z_daily, np.zeros(n_fut_days)])
+    S_curr = max(float(S_daily[-1] - Z_daily[-1]), 0.0)
+    Z_fut = np.zeros(n_fut_days)
+
+    for h in range(n_fut_days):
+        d = n_hist_days + h
+        init_c = I0 * survival_kernel[d] if d < max_lag else 0.0
+        max_tau = min(d, max_lag)
+        past_Z = Z_all[d - max_tau : d][::-1]
+        I_eff = init_c + np.dot(past_Z, survival_kernel[:max_tau])
+        exp_Z = S_curr * (1.0 - np.exp(-(beta_fut[h] / SIR_N) * I_eff))
+        Z_fut[h] = exp_Z
+        Z_all[d] = exp_Z
+        S_curr = max(S_curr - exp_Z, 0.0)
+
+    all_fut_weekly = Z_fut.reshape(len(future_is_ferie), 7).sum(axis=1)
+    return {"sir_pred": all_fut_weekly[-5:], "all_future_pred": all_fut_weekly, "intercept": intercept_curr}
+
+
+def _extract_weather_features(df_wea: pd.DataFrame | None) -> tuple[float, float]:
+    """Extract (abs_hum_mean, temp_max_drop_24h); supports both English and Polish column schemas."""
+    if df_wea is None or len(df_wea) == 0:
+        return float(SCALER_MEAN[6]), float(SCALER_MEAN[7])
+
+    try:
+        t_col = next(c for c in ("temp_c", "temperature_2m (°C)", "temperature_2m") if c in df_wea.columns)
+        h_col = next(c for c in ("rel_humidity_pct", "relative_humidity_2m (%)", "relative_humidity_2m") if c in df_wea.columns)
+
+        temp = pd.to_numeric(df_wea[t_col], errors="coerce").to_numpy(dtype=float)
+        rh = pd.to_numeric(df_wea[h_col], errors="coerce").to_numpy(dtype=float)
+        valid = np.isfinite(temp) & np.isfinite(rh)
+        if np.any(valid):
+            t_v, rh_v = temp[valid], rh[valid]
+            ah = (6.112 * np.exp((17.67 * t_v) / (t_v + 243.5)) * rh_v * 2.1674) / (273.15 + t_v)
+            abs_hum_mean = float(np.mean(ah))
+        else:
+            abs_hum_mean = float(SCALER_MEAN[6])
+
+        dates = pd.to_datetime(df_wea["time"], errors="coerce").dt.date
+        daily_t = pd.Series(temp).groupby(dates).mean().dropna()
+        temp_max_drop_24h = float(daily_t.diff().min()) if len(daily_t) >= 2 else float(SCALER_MEAN[7])
+        return abs_hum_mean, temp_max_drop_24h
+    except Exception:
+        return float(SCALER_MEAN[6]), float(SCALER_MEAN[7])
+
+
+def _extract_vax_features(df_vac: pd.DataFrame | None, reg_key: str) -> tuple[float, float]:
+    """Extract (vax_0_4_per_100k, vax_20_39_per_100k); supports both English and Polish column schemas."""
+    pop = POPULATION.get(reg_key)
+    if df_vac is None or len(df_vac) == 0 or not pop:
+        return float(SCALER_MEAN[4]), float(SCALER_MEAN[5])
+
+    try:
+        a_col = "age_group" if "age_group" in df_vac.columns else "Kategoria wiekowa"
+        v_col = "vaccinated_count" if "vaccinated_count" in df_vac.columns else "Liczba zaszczepionych"
+
+        age_col = df_vac[a_col].astype(str).str.strip()
+        cnt = pd.to_numeric(df_vac[v_col], errors="coerce").fillna(0.0)
+        vax_0_4 = float(cnt[age_col == "0-4"].sum()) / pop * 100_000.0
+        vax_20_39 = float(cnt[age_col.isin(["20-24", "25-29", "30-34", "35-39", "20-39"])].sum()) / pop * 100_000.0
+        return vax_0_4, vax_20_39
+    except Exception:
+        return float(SCALER_MEAN[4]), float(SCALER_MEAN[5])
+
+
+def flu_predict(
+    year: int,
+    region: str,
+    infected: str | Path | pd.DataFrame | None,
+    vaccinated: str | Path | pd.DataFrame | None,
+    weather: str | Path | pd.DataFrame | None,
+) -> list[float]:
+    """Competition inference API: forecast weekly influenza incidence (per 100k) for ISO weeks 3..7."""
+    df_inf = infected if isinstance(infected, pd.DataFrame) else (pd.read_csv(infected) if infected is not None else None)
+    df_vac = vaccinated if isinstance(vaccinated, pd.DataFrame) else (pd.read_csv(vaccinated) if vaccinated is not None else None)
+    df_wea = weather if isinstance(weather, pd.DataFrame) else (pd.read_csv(weather) if weather is not None else None)
+
+    if df_inf is None or len(df_inf) == 0:
+        return [180.0, 220.0, 250.0, 230.0, 190.0]
+
+    y_col = "year" if "year" in df_inf.columns else "Rok"
+    w_col = "week" if "week" in df_inf.columns else "Numer tygodnia"
+    c_col = "cases_per_100k" if "cases_per_100k" in df_inf.columns else "Liczba przypadków na 100k"
+
+    df_inf = df_inf.sort_values([y_col, w_col])
+    y_dec = pd.to_numeric(df_inf[c_col], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    weeks_dec = pd.to_numeric(df_inf[w_col], errors="coerce").fillna(0).to_numpy(dtype=int)
+
+    reg_key = str(region).strip().upper()
+    ferie_set = set(FERIE_WEEKS.get(int(year), {}).get(reg_key, ()))
+
+    dec_is_ferie = np.zeros(len(y_dec), dtype=float)
+    dec_is_xmas = (weeks_dec == 52).astype(float)
+    fut_weeks = np.arange(1, 8, dtype=int)
+    fut_is_ferie = np.array([1.0 if w in ferie_set else 0.0 for w in fut_weeks], dtype=float)
+    fut_is_xmas = np.zeros(7, dtype=float)
+
+    sir_out = _predict_sir_online(y_dec, dec_is_ferie, dec_is_xmas, fut_is_ferie, fut_is_xmas)
+    sir_5w = np.maximum(np.asarray(sir_out["sir_pred"], dtype=float), 0.0)
+    log_sir_5w = np.log1p(sir_5w)
+    sir_intercept = float(sir_out["intercept"])
+
+    log_inf_sum_4w = float(np.log1p(np.maximum(np.sum(y_dec), 0.0)))
+    vax_0_4_per_100k, vax_20_39_per_100k = _extract_vax_features(df_vac, reg_key)
+    abs_hum_mean, temp_max_drop_24h = _extract_weather_features(df_wea)
+    w_3_5w = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
+
+    X_raw = np.column_stack([
+        log_sir_5w,
+        sir_5w,
+        np.full(5, sir_intercept, dtype=float),
+        np.full(5, log_inf_sum_4w, dtype=float),
+        np.full(5, vax_0_4_per_100k, dtype=float),
+        np.full(5, vax_20_39_per_100k, dtype=float),
+        np.full(5, abs_hum_mean, dtype=float),
+        np.full(5, temp_max_drop_24h, dtype=float),
+        w_3_5w,
+    ])
+
+    X_scaled = (X_raw - SCALER_MEAN) / SCALER_SCALE
+    ml_log_pred = ML_INTERCEPT + X_scaled @ ML_COEF
+
+    blend_log = BLEND_W_SIR * log_sir_5w + (1.0 - BLEND_W_SIR) * ml_log_pred
+    final_pred = np.nan_to_num(np.maximum(np.expm1(blend_log), 0.0), nan=150.0, posinf=1500.0, neginf=0.0)
+    return [float(x) for x in final_pred]
+
+
+if __name__ == "__main__":
+    data_dir = Path(__file__).resolve().parent.parent / "Data"
+    region, target_year = "DOLNOŚLĄSKIE", 2025
+    input_year = target_year - 1
+
+    df_inf = pd.read_csv(data_dir / "infected_full.csv")
+    df_vac = pd.read_csv(data_dir / "vaccinated_full.csv")
+    df_wea = pd.read_csv(data_dir / "weather_hourly_full.csv", parse_dates=["date"])
+    df_wea["iso_year"] = df_wea["date"].dt.isocalendar().year.astype(int)
+
+    sub_inf = df_inf[(df_inf["year"] == input_year) & (df_inf["region"] == region) & (df_inf["is_input"] == 1)]
+    sub_vac = df_vac[(df_vac["year"] == input_year) & (df_vac["region"] == region) & (df_vac["is_input"] == 1)]
+    sub_wea = df_wea[(df_wea["iso_year"] == input_year) & (df_wea["region"] == region) & (df_wea["is_input"] == 1)]
+
+    preds = flu_predict(target_year, region, sub_inf, sub_vac, sub_wea)
+    print(f"Forecast for {region} ({target_year}, ISO weeks 3..7): {[round(p, 2) for p in preds]}")

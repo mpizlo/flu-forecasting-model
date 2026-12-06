@@ -1,2 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/
+
+# Raw & heavy data (generated via src/data_pipeline.py)
+Data/*.csv
+*.xlsx
+data_package_flu/
+
+# OS
 .DS_Store
-.ipynb_checkpoints
